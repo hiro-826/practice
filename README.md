@@ -1,2 +1,0 @@
-# practice
-勉強
