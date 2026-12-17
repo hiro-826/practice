@@ -1,0 +1,544 @@
+﻿=== C:\eclipse\workspace\EC_ddd_light_v2\src\Main.java ===
+import java.util.List;
+
+import Application.ShoppingService;
+import Domain.Product.Price;
+import Domain.Product.Product;
+import Domain.Product.Quantity;
+import Domain.Product.Stock;
+import Presentation.Program;
+
+public class Main {
+	public static void main(String[] args) {
+		List<Stock> initialStocks = List.of(
+			new Stock(1, new Product(1, "霆ｽ驥愁DDJava蜈･髢譖ｸ・ｿv・・, new Price(5800)), new Quantity(10)),
+			new Stock(2, new Product(2, "繝ｯ繧､繝､繝ｬ繧ｹ繝槭え繧ｹ", new Price(3900)), new Quantity(5)),
+			new Stock(3, new Product(3, "USB繝｡繝｢繝ｪ 64GB", new Price(1500)), new Quantity(0))
+		);
+
+		ShoppingService service = new ShoppingService(initialStocks);
+		Program program = new Program(service);
+		program.run();
+	}
+}
+=== C:\eclipse\workspace\EC_ddd_light_v2\src\Application\Dto.java ===
+package Application;
+
+import java.util.List;
+
+public class Dto {
+    public record StockDto(int stockId, int productId, String productName, int price, int quantity) {}
+    public record CartItemDto(String productName, int quantity, int subtotal) {}
+    public record CartDto(
+        List<CartItemDto> items,
+        int cartTotalAmount,          // 繧ｫ繝ｼ繝医・蜷郁ｨ磯≡鬘・        int shippingFee,              // 騾∵侭
+        int totalWithShippingAmount,  // 騾∵侭霎ｼ縺ｿ縺ｮ蜷郁ｨ磯≡鬘・        boolean isEmpty
+    ) {}
+    public record ShipmentDto(String address, List<CartItemDto> items) {}
+}
+=== C:\eclipse\workspace\EC_ddd_light_v2\src\Application\ShoppingService.java ===
+package Application;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import Application.Dto.CartDto;
+import Application.Dto.CartItemDto;
+import Application.Dto.ShipmentDto;
+import Application.Dto.StockDto;
+import Domain.Cart.Cart;
+import Domain.Member.MemberGrade;
+import Domain.Product.Quantity;
+import Domain.Product.Stock;
+import Domain.Shipping.Address;
+import Domain.Shipping.Shipment;
+
+public class ShoppingService {
+	private final List<Stock> stocks;
+	private final Cart cart;
+
+	public ShoppingService(List<Stock> initialStocks) {
+		this.stocks = new ArrayList<>(initialStocks);
+		this.cart = new Cart();
+	}
+
+	public List<StockDto> getStockList() {
+		return stocks.stream()
+				.map(s -> new StockDto(
+						s.getId(),
+						s.getProduct().getId(),
+						s.getProduct().getName(),
+						s.getProduct().getPrice().amount(),
+						s.getQuantity().value()))
+				.toList();
+	}
+
+	public void addToCart(int stockId, int quantityValue) {
+		Stock stock = stocks.stream()
+				.filter(s -> s.getId() == stockId)
+				.findFirst()
+				.orElseThrow(() -> new IllegalArgumentException("謖・ｮ壹＆繧後◆蝨ｨ蠎ｫ縺瑚ｦ九▽縺九ｊ縺ｾ縺帙ｓ縲・D: " + stockId));
+		cart.addItem(stock, new Quantity(quantityValue));
+	}
+
+	public CartDto getCart(int memberGradeCode) {
+		MemberGrade grade = MemberGrade.fromCode(memberGradeCode);
+		var items = cart.getItems().stream()
+				.map(i -> new CartItemDto(i.product().getName(), i.quantity().value(), i.getSubtotal().amount()))
+				.toList();
+		return new CartDto(
+				items,
+				cart.calculateTotal().amount(),
+				grade.getShippingFee().amount(),
+				cart.calculateTotalWithShipping(grade).amount(),
+				cart.isEmpty());
+	}
+
+	public ShipmentDto confirmOrder(Address address) {
+		if (cart.isEmpty()) {
+			throw new IllegalStateException("繧ｫ繝ｼ繝医′遨ｺ縺ｮ縺溘ａ豕ｨ譁・ｒ遒ｺ螳壹〒縺阪∪縺帙ｓ縲・);
+		}
+		Shipment shipment = new Shipment(address, cart.getItems());
+		var items = shipment.items().stream()
+				.map(i -> new CartItemDto(i.product().getName(), i.quantity().value(), i.getSubtotal().amount()))
+				.toList();
+		cart.clear();
+		return new ShipmentDto(shipment.address().value(), items);
+	}
+}
+=== C:\eclipse\workspace\EC_ddd_light_v2\src\Domain\Cart\Cart.java ===
+package Domain.Cart;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Objects;
+
+import Domain.Member.MemberGrade;
+import Domain.Product.Price;
+import Domain.Product.Product;
+import Domain.Product.Quantity;
+import Domain.Product.Stock;
+
+public class Cart {
+	private final List<CartItem> items = new ArrayList<>();
+
+	public void addItem(Stock stock, Quantity quantity) {
+		Objects.requireNonNull(stock);
+		Objects.requireNonNull(quantity);
+
+		stock.reduceQuantity(quantity);
+
+		Product product = stock.getProduct();
+		for (int i = 0; i < items.size(); i++) {
+			CartItem item = items.get(i);
+			if (item.product().getId() == product.getId()) {
+				items.set(i, new CartItem(product, item.quantity().add(quantity)));
+				return;
+			}
+		}
+		items.add(new CartItem(product, quantity));
+	}
+
+	public Price calculateTotal() {
+		Price total = Price.zero();
+		for (CartItem item : items) {
+			total = total.add(item.getSubtotal());
+		}
+		return total;
+	}
+
+	public Price calculateTotalWithShipping(MemberGrade grade) {
+		Objects.requireNonNull(grade);
+		return calculateTotal().add(grade.getShippingFee());
+	}
+
+	public void clear() {
+		items.clear();
+	}
+
+	public List<CartItem> getItems() {
+		return Collections.unmodifiableList(items);
+	}
+
+	public boolean isEmpty() {
+		return items.isEmpty();
+	}
+}
+=== C:\eclipse\workspace\EC_ddd_light_v2\src\Domain\Cart\CartItem.java ===
+package Domain.Cart;
+
+
+import java.util.Objects;
+
+import Domain.Product.Price;
+import Domain.Product.Product;
+import Domain.Product.Quantity;
+
+public record CartItem(Product product, Quantity quantity) {
+	public CartItem {
+		Objects.requireNonNull(product);
+		Objects.requireNonNull(quantity);
+		if (quantity.value() <= 0) {
+			throw new IllegalArgumentException("繧ｫ繝ｼ繝医↓霑ｽ蜉縺吶ｋ謨ｰ驥上・1莉･荳翫〒縺ゅｋ蠢・ｦ√′縺ゅｊ縺ｾ縺吶・);
+		}
+	}
+
+	public Price getSubtotal() {
+		return product.getPrice().multiply(quantity);
+	}
+}
+=== C:\eclipse\workspace\EC_ddd_light_v2\src\Domain\Member\MemberGrade.java ===
+package Domain.Member;
+
+import Domain.Product.Price;
+
+public enum MemberGrade {
+	REGULAR(1, "荳闊ｬ莨壼藤", new Price(500)), GOLD(2, "繧ｴ繝ｼ繝ｫ繝我ｼ壼藤", Price.zero());
+
+	private final int code;
+	private final String label;
+	private final Price shippingFee;
+
+	MemberGrade(int code, String label, Price shippingFee) {
+		this.code = code;
+		this.label = label;
+		this.shippingFee = shippingFee;
+	}
+
+	public static MemberGrade fromCode(int code) {
+		for (MemberGrade grade : values()) {
+			if (grade.code == code) {
+				return grade;
+			}
+		}
+		throw new IllegalArgumentException("莨壼藤繧ｰ繝ｬ繝ｼ繝峨・ 1(荳闊ｬ) 縺ｾ縺溘・ 2(繧ｴ繝ｼ繝ｫ繝・ 繧帝∈謚槭＠縺ｦ縺上□縺輔＞縲・);
+	}
+
+	public String getLabel() {
+		return label;
+	}
+
+	public Price getShippingFee() {
+		return shippingFee;
+	}
+}
+=== C:\eclipse\workspace\EC_ddd_light_v2\src\Domain\Product\Price.java ===
+package Domain.Product;
+
+public record Price(int amount) {
+	public Price {
+		if (amount < 0) {
+			throw new IllegalArgumentException("萓｡譬ｼ縺ｯ0莉･荳翫〒縺ゅｋ蠢・ｦ√′縺ゅｊ縺ｾ縺吶ょ・蜉帛､: " + amount);
+		}
+	}
+
+	public Price multiply(Quantity quantity) {
+		return new Price(this.amount * quantity.value());
+	}
+
+	public Price add(Price other) {
+		return new Price(this.amount + other.amount());
+	}
+
+	public static Price zero() {
+		return new Price(0);
+	}
+}
+=== C:\eclipse\workspace\EC_ddd_light_v2\src\Domain\Product\Product.java ===
+package Domain.Product;
+
+
+import java.util.Objects;
+
+public class Product {
+	private final int id;
+	private final String name;
+	private final Price price;
+
+	public Product(int id, String name, Price price) {
+		if (id <= 0) {
+			throw new IllegalArgumentException("蝠・刀ID縺ｯ豁｣縺ｮ謨ｴ謨ｰ縺ｧ縺ゅｋ蠢・ｦ√′縺ゅｊ縺ｾ縺吶・);
+		}
+		if (name == null || name.isBlank()) {
+			throw new IllegalArgumentException("蝠・刀蜷阪ｒ遨ｺ譁・ｭ励↓縺吶ｋ縺薙→縺ｯ縺ｧ縺阪∪縺帙ｓ縲・);
+		}
+		this.id = id;
+		this.name = name;
+		this.price = Objects.requireNonNull(price);
+	}
+
+	public int getId() {
+		return id;
+	}
+
+	public String getName() {
+		return name;
+	}
+
+	public Price getPrice() {
+		return price;
+	}
+
+	@Override
+	public boolean equals(Object o) {
+		if (this == o) return true;
+		if (o == null || getClass() != o.getClass()) return false;
+		Product product = (Product) o;
+		return id == product.id;
+	}
+
+	@Override
+	public int hashCode() {
+		return Objects.hash(id);
+	}
+}
+=== C:\eclipse\workspace\EC_ddd_light_v2\src\Domain\Product\Quantity.java ===
+package Domain.Product;
+
+
+public record Quantity(int value) {
+	public Quantity {
+		if (value < 0) {
+			throw new IllegalArgumentException("謨ｰ驥上・0莉･荳翫〒縺ゅｋ蠢・ｦ√′縺ゅｊ縺ｾ縺吶ょ・蜉帛､: " + value);
+		}
+	}
+
+	public Quantity add(Quantity amount) {
+		return new Quantity(this.value + amount.value());
+	}
+
+	public Quantity subtract(Quantity amount) {
+		if (this.value < amount.value()) {
+			throw new IllegalStateException("蝨ｨ蠎ｫ謨ｰ驥上ｒ雜・∴縺ｦ貂帷ｮ励☆繧九％縺ｨ縺ｯ縺ｧ縺阪∪縺帙ｓ縲ら樟蝨ｨ縺ｮ謨ｰ驥・ " + this.value + ", 貂帷ｮ鈴㍼: " + amount.value());
+		}
+		return new Quantity(this.value - amount.value());
+	}
+}
+=== C:\eclipse\workspace\EC_ddd_light_v2\src\Domain\Product\Stock.java ===
+package Domain.Product;
+
+
+import java.util.Objects;
+
+public class Stock {
+	private final int id;
+	private final Product product;
+	private Quantity quantity;
+
+	public Stock(int id, Product product, Quantity initialQuantity) {
+		if (id <= 0) {
+			throw new IllegalArgumentException("蝨ｨ蠎ｫID縺ｯ豁｣縺ｮ謨ｴ謨ｰ縺ｧ縺ゅｋ蠢・ｦ√′縺ゅｊ縺ｾ縺吶・);
+		}
+		this.id = id;
+		this.product = Objects.requireNonNull(product);
+		this.quantity = Objects.requireNonNull(initialQuantity);
+	}
+
+	public void reduceQuantity(Quantity amount) {
+		this.quantity = this.quantity.subtract(amount);
+	}
+
+	public int getId() {
+		return id;
+	}
+
+	public Product getProduct() {
+		return product;
+	}
+
+	public Quantity getQuantity() {
+		return quantity;
+	}
+
+	@Override
+	public boolean equals(Object o) {
+		if (this == o) return true;
+		if (o == null || getClass() != o.getClass()) return false;
+		Stock stock = (Stock) o;
+		return id == stock.id;
+	}
+
+	@Override
+	public int hashCode() {
+		return Objects.hash(id);
+	}
+}
+=== C:\eclipse\workspace\EC_ddd_light_v2\src\Domain\Shipping\Address.java ===
+package Domain.Shipping;
+
+
+import java.util.Objects;
+
+public record Address(String value) {
+	public Address {
+		Objects.requireNonNull(value, "菴乗園繧貞・蜉帙＠縺ｦ縺上□縺輔＞縲・);
+		if (value.isBlank()) {
+			throw new IllegalArgumentException("菴乗園繧堤ｩｺ譁・ｭ励↓縺吶ｋ縺薙→縺ｯ縺ｧ縺阪∪縺帙ｓ縲・);
+		}
+	}
+}
+=== C:\eclipse\workspace\EC_ddd_light_v2\src\Domain\Shipping\Shipment.java ===
+package Domain.Shipping;
+
+
+
+import java.util.List;
+import java.util.Objects;
+
+import Domain.Cart.CartItem;
+
+public record Shipment(Address address, List<CartItem> items) {
+	public Shipment {
+		Objects.requireNonNull(address);
+		items = List.copyOf(items);
+	}
+}
+=== C:\eclipse\workspace\EC_ddd_light_v2\src\Presentation\Program.java ===
+package Presentation;
+
+import java.util.List;
+import java.util.Scanner;
+
+import Application.Dto.CartDto;
+import Application.Dto.ShipmentDto;
+import Application.Dto.StockDto;
+import Application.ShoppingService;
+import Domain.Shipping.Address;
+
+public class Program {
+	private final ShoppingService service;
+
+	public Program(ShoppingService service) {
+		this.service = service;
+	}
+
+	public void run() {
+		try (Scanner scanner = new Scanner(System.in)) {
+			System.out.println("==========================================");
+			System.out.println("            EC繧ｵ繧､繝医∈繧医≧縺薙◎            ");
+			System.out.println("==========================================");
+
+			Address shippingAddress = promptForAddress(scanner);
+			int memberGradeCode = promptForMemberGrade(scanner);
+
+			boolean isLoop = true;
+			while (isLoop) {
+				List<StockDto> stocks = service.getStockList();
+				showMenu(stocks);
+				System.out.print("逡ｪ蜿ｷ繧帝∈謚槭＠縺ｦ縺上□縺輔＞ > ");
+
+				try {
+					int input = Integer.parseInt(scanner.nextLine());
+					if (input >= 1 && input <= stocks.size()) {
+						selectProduct(scanner, stocks.get(input - 1));
+					} else if (input == 4) {
+						checkout(scanner, shippingAddress, memberGradeCode);
+					} else if (input == 0) {
+						System.out.println("蛻ｩ逕ｨ繧堤ｵゆｺ・＠縺ｾ縺・);
+						isLoop = false;
+					} else {
+						System.out.println("辟｡蜉ｹ縺ｪ蜈･蜉帙〒縺・);
+					}
+				} catch (NumberFormatException e) {
+					System.out.println("縲舌お繝ｩ繝ｼ縲第焚蟄励ｒ蜈･蜉帙＠縺ｦ縺上□縺輔＞縲・);
+				}
+			}
+		}
+	}
+
+	private Address promptForAddress(Scanner scanner) {
+
+		while (true) {
+			try {
+				System.out.print("菴乗園繧貞・蜉帙＠縺ｦ縺上□縺輔＞ (萓具ｼ壼､ｧ髦ｪ蠎懷聖逕ｰ蟶・-1) > ");
+				return new Address(scanner.nextLine());
+			} catch (IllegalArgumentException | NullPointerException e) {
+				System.out.println("蜈･蜉帙＆繧後◆菴乗園縺檎┌蜉ｹ縺ｧ縺吶ょ・蠎ｦ蜈･蜉帙＠縺ｦ縺上□縺輔＞縲・);
+			}
+		}
+	}
+
+	private void showMenu(List<StockDto> stocks) {
+		System.out.println("\n-----蝠・刀荳隕ｧ----");
+		for (int i = 0; i < stocks.size(); i++) {
+			StockDto stock = stocks.get(i);
+			System.out.println((i + 1) + ": [" + stock.productId() + "] " + stock.productName() + " (" + stock.price()
+					+ "蜀・ - 蝨ｨ蠎ｫ: " + stock.quantity() + "蛟・);
+		}
+		System.out.println("-----------------");
+		System.out.println("4: 繧ｫ繝ｼ繝医・遒ｺ隱阪→雉ｼ蜈･謇狗ｶ壹″");
+		System.out.println("0: 邨ゆｺ・);
+	}
+
+	private void selectProduct(Scanner scanner, StockDto stock) {
+		if (stock.quantity() <= 0) {
+			System.out.println("縲舌お繝ｩ繝ｼ縲代・ + stock.productName() + "縲阪・蝨ｨ蠎ｫ蛻・ｌ・・蛟具ｼ峨・縺溘ａ雉ｼ蜈･縺ｧ縺阪∪縺帙ｓ縲・);
+			return;
+		}
+		System.out.print("縲・ + stock.productName() + "縲阪ｒ菴募玖ｳｼ蜈･縺励∪縺吶°・・> ");
+		try {
+			int count = Integer.parseInt(scanner.nextLine());
+			service.addToCart(stock.stockId(), count);
+			System.out.println("繧ｫ繝ｼ繝医↓縲・ + stock.productName() + "縲阪ｒ " + count + " 蛟玖ｿｽ蜉縺励∪縺励◆縲・);
+		} catch (Exception e) {
+			System.out.println("縲舌お繝ｩ繝ｼ縲・ + e.getMessage());
+		}
+	}
+
+	private void checkout(Scanner scanner, Address shippingAddress, int memberGradeCode) {
+		CartDto cart = service.getCart(memberGradeCode);
+		if (cart.isEmpty()) {
+			System.out.println("\n繧ｫ繝ｼ繝医・遨ｺ縺ｧ縺吶・);
+			return;
+		}
+		System.out.println("\n----- 繧ｫ繝ｼ繝医・蜀・ｮｹ -----");
+		cart.items().forEach(item -> System.out
+				.println("繝ｻ" + item.productName() + " x " + item.quantity() + "蛟・= 蟆剰ｨ・ + item.subtotal() + "蜀・));
+		System.out.println("------------------------");
+		System.out.println("繧ｫ繝ｼ繝医・蜷郁ｨ磯≡鬘・ " + cart.cartTotalAmount() + " 蜀・);
+		System.out.println("騾∵侭: " + cart.shippingFee() + " 蜀・);
+		System.out.println("騾∵侭霎ｼ縺ｿ縺ｮ蜷郁ｨ磯≡鬘・ " + cart.totalWithShippingAmount() + " 蜀・);
+		System.out.println("驟埼∝・: " + shippingAddress.value());
+
+		System.out.print("\n雉ｼ蜈･繧堤｢ｺ螳壹＠縺ｾ縺吶°・・(1: 縺ｯ縺・/ 0: 縺・＞縺・ > ");
+		try {
+			int choice = Integer.parseInt(scanner.nextLine());
+			if (choice == 1) {
+				ShipmentDto shipment = service.confirmOrder(shippingAddress);
+				printShippingSlip(shipment);
+				System.out.println("雉ｼ蜈･蜃ｦ逅・′螳御ｺ・＠縺ｾ縺励◆縲・);
+			} else {
+				System.out.println("雉ｼ蜈･謇狗ｶ壹″繧偵く繝｣繝ｳ繧ｻ繝ｫ縺励∪縺励◆縲・);
+			}
+		} catch (Exception e) {
+			System.out.println("縲舌お繝ｩ繝ｼ縲第焚蟄励〒驕ｸ謚槭＠縺ｦ縺上□縺輔＞縲・);
+		}
+	}
+
+	private int promptForMemberGrade(Scanner scanner) {
+		while (true) {
+			try {
+				System.out.print("莨壼藤繧ｰ繝ｬ繝ｼ繝峨ｒ驕ｸ謚槭＠縺ｦ縺上□縺輔＞ (1: 荳闊ｬ莨壼藤[騾∵侭500蜀・ / 2: 繧ｴ繝ｼ繝ｫ繝我ｼ壼藤[騾∵侭辟｡譁兢) > ");
+				int code = Integer.parseInt(scanner.nextLine());
+				if (code == 1 || code == 2)
+					return code;
+				System.out.println("1 縺ｾ縺溘・ 2 繧貞・蜉帙＠縺ｦ縺上□縺輔＞縲・);
+			} catch (NumberFormatException e) {
+				System.out.println("縲舌お繝ｩ繝ｼ縲第焚蟄励ｒ蜈･蜉帙＠縺ｦ縺上□縺輔＞縲・);
+			}
+		}
+	}
+
+	private void printShippingSlip(ShipmentDto shipment) {
+		System.out.println("========================================");
+		System.out.println(" 逋ｺ騾∽ｼ晉･ｨ");
+		System.out.println(" 縺雁ｱ翫￠蜈・ " + shipment.address());
+		System.out.println("----------------------------------------");
+		System.out.println(" 蜩∫岼荳隕ｧ:");
+		shipment.items().forEach(item -> System.out.printf("  - %s x %d蛟・(蟆剰ｨ・ %d蜀・%n", item.productName(),
+				item.quantity(), item.subtotal()));
+		System.out.println("========================================");
+
+	}
+}
